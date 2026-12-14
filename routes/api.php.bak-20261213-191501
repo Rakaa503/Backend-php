@@ -1,0 +1,18 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Controllers\HealthController;
+use App\Core\Router;
+
+$health = new HealthController();
+
+$router->get('/api/v1/health', [
+    $health,
+    'status'
+]);
+
+$router->get('/api/v1/health/db', [
+    $health,
+    'database'
+]);
