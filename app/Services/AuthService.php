@@ -50,6 +50,7 @@ final class AuthService
         if (
             $user === null ||
             (int) $user['is_active'] !== 1 ||
+            $user['role'] !== 'admin' ||
             !password_verify($password, $user['password'])
         ) {
             return null;
@@ -119,7 +120,10 @@ final class AuthService
         $authenticated = $this->repository
             ->findActiveTokenByHash($tokenHash);
 
-        if ($authenticated === null) {
+        if (
+            $authenticated === null ||
+            $authenticated['role'] !== 'admin'
+        ) {
             return null;
         }
 

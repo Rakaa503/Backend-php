@@ -1,0 +1,202 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Controllers;
+
+use App\Core\Response;
+use PDO;
+use Throwable;
+
+final class ProductController
+{
+    public function __construct(private readonly PDO $db)
+    {
+    }
+
+    public function index(): void
+    {
+        $statement = $this->db->query("
+            SELECT
+                i.id,
+                i.category_id,
+                c.name AS category_name,
+                i.item_code,
+                i.name,
+                i.description,
+                i.price,
+                i.image_path,
+                i.quantity,
+                i.minimum_stock,
+                i.location,
+                i.condition_status,
+                i.is_available,
+                i.created_at,
+                i.updated_at
+            FROM items i
+            LEFT JOIN categories c ON c.id = i.category_id
+            ORDER BY i.created_at DESC, i.id DESC
+        ");
+
+        Response::json([
+            'success' => true,
+            'data' => $statement->fetchAll(PDO::FETCH_ASSOC),
+        ]);
+    }
+
+    public function store(): void
+    {
+        $input = json_decode(
+            file_get_contents('php://input'),
+            true
+        );
+
+        if (!is_array($input)) {
+            Response::json([
+                'success' => false,
+                'message' => 'Body JSON tidak valid.',
+            ], 400);
+            return;
+        }
+
+        $itemCode = trim((string) ($input['item_code'] ?? ''));
+        $name = trim((string) ($input['name'] ?? ''));
+        $description = trim((string) ($input['description'] ?? ''));
+        $price = $input['price'] ?? null;
+        $quantity = $input['quantity'] ?? 0;
+        $minimumStock = $input['minimum_stock'] ?? 0;
+        $categoryId = $input['category_id'] ?? null;
+        $location = trim((string) ($input['location'] ?? ''));
+        $condition = $input['condition_status'] ?? 'baik';
+        $isAvailable = $input['is_available'] ?? true;
+
+        if ($itemCode === '' || strlen($itemCode) > 50) {
+            Response::json([
+                'success' => false,
+                'message' => 'Kode produk wajib diisi (maksimal 50 karakter).',
+            ], 422);
+            return;
+        }
+
+        if ($name === '' || mb_strlen($name) > 150) {
+            Response::json([
+                'success' => false,
+                'message' => 'Nama produk wajib diisi (maksimal 150 karakter).',
+            ], 422);
+            return;
+        }
+
+        if (!is_numeric($price) || (float) $price < 0) {
+            Response::json([
+                'success' => false,
+                'message' => 'Harga produk tidak valid.',
+            ], 422);
+            return;
+        }
+
+        foreach (['quantity' => $quantity, 'minimum_stock' => $minimumStock] as $field => $value) {
+            if (
+                filter_var($value, FILTER_VALIDATE_INT) === false
+                || (int) $value < 0
+            ) {
+                Response::json([
+                    'success' => false,
+                    'message' => "Field {$field} harus berupa bilangan bulat non-negatif.",
+                ], 422);
+                return;
+            }
+        }
+
+        if (
+            $categoryId !== null
+            && (
+                filter_var($categoryId, FILTER_VALIDATE_INT) === false
+                || (int) $categoryId < 1
+            )
+        ) {
+            Response::json([
+                'success' => false,
+                'message' => 'Kategori tidak valid.',
+            ], 422);
+            return;
+        }
+
+        if (!in_array($condition, ['baik', 'rusak_ringan', 'rusak_berat'], true)) {
+            Response::json([
+                'success' => false,
+                'message' => 'Kondisi produk tidak valid.',
+            ], 422);
+            return;
+        }
+
+        try {
+            $statement = $this->db->prepare("
+                INSERT INTO items (
+                    category_id,
+                    item_code,
+                    name,
+                    description,
+                    price,
+                    image_path,
+                    quantity,
+                    minimum_stock,
+                    location,
+                    condition_status,
+                    is_available
+                ) VALUES (
+                    :category_id,
+                    :item_code,
+                    :name,
+                    :description,
+                    :price,
+                    NULL,
+                    :quantity,
+                    :minimum_stock,
+                    :location,
+                    :condition_status,
+                    :is_available
+                )
+            ");
+
+            $statement->execute([
+                'category_id' => $categoryId === null ? null : (int) $categoryId,
+                'item_code' => $itemCode,
+                'name' => $name,
+                'description' => $description !== '' ? $description : null,
+                'price' => number_format((float) $price, 2, '.', ''),
+                'quantity' => (int) $quantity,
+                'minimum_stock' => (int) $minimumStock,
+                'location' => $location !== '' ? $location : null,
+                'condition_status' => $condition,
+                'is_available' => filter_var($isAvailable, FILTER_VALIDATE_BOOLEAN) ? 1 : 0,
+            ]);
+
+            $id = (int) $this->db->lastInsertId();
+
+            Response::json([
+                'success' => true,
+                'message' => 'Produk berhasil disimpan ke database.',
+                'data' => [
+                    'id' => $id,
+                    'item_code' => $itemCode,
+                    'name' => $name,
+                ],
+            ], 201);
+        } catch (Throwable $exception) {
+            error_log('[ProductController] ' . $exception->getMessage());
+
+            if ($exception instanceof \PDOException && $exception->getCode() === '23000') {
+                Response::json([
+                    'success' => false,
+                    'message' => 'Kode produk sudah digunakan atau kategori tidak ditemukan.',
+                ], 409);
+                return;
+            }
+
+            Response::json([
+                'success' => false,
+                'message' => 'Produk gagal disimpan.',
+            ], 500);
+        }
+    }
+}

@@ -18,13 +18,47 @@ final class Router
         $this->add('POST', $path, $handler);
     }
 
+    public function put(string $path, callable $handler): void
+    {
+        $this->add('PUT', $path, $handler);
+    }
+
+    public function patch(string $path, callable $handler): void
+    {
+        $this->add('PATCH', $path, $handler);
+    }
+
+    public function delete(string $path, callable $handler): void
+    {
+        $this->add('DELETE', $path, $handler);
+    }
+
     private function add(
         string $method,
         string $path,
         callable $handler
     ): void {
         $path = '/' . trim($path, '/');
-        $key = strtoupper($method) . ' ' . $path;
+
+        if ($path !== '/') {
+            $segments = explode('/', trim($path, '/'));
+
+            foreach ($segments as $segment) {
+                if (str_contains($segment, '{') || str_contains($segment, '}')) {
+                    if (!preg_match(
+                        '/^\{[A-Za-z_][A-Za-z0-9_]*\}$/D',
+                        $segment
+                    )) {
+                        throw new \InvalidArgumentException(
+                            'Parameter route tidak valid: ' . $segment
+                        );
+                    }
+                }
+            }
+        }
+
+        $method = strtoupper($method);
+        $key = $method . ' ' . $path;
 
         if (isset($this->routes[$key])) {
             throw new \LogicException('Route duplikat: ' . $key);
@@ -48,26 +82,40 @@ final class Router
         }
 
         $path = '/' . trim($path, '/');
-        $key = $method . ' ' . $path;
+        $allowedMethods = [];
 
-        if (isset($this->routes[$key])) {
-            ($this->routes[$key])();
-            return;
-        }
+        foreach ($this->routes as $routeKey => $handler) {
+            [$routeMethod, $routePath] = explode(' ', $routeKey, 2);
 
-        foreach ($this->routes as $routeKey => $_handler) {
-            [, $routePath] = explode(' ', $routeKey, 2);
+            $params = $this->matchPath($routePath, $path);
 
-            if ($routePath === $path) {
-                header('Allow: ' . $this->allowedMethods($path));
+            if ($params === null) {
+                continue;
+            }
 
-                Response::json([
-                    'success' => false,
-                    'message' => 'Method not allowed'
-                ], 405);
+            $allowedMethods[] = $routeMethod;
 
+            if ($routeMethod === $method) {
+                $handler($params);
                 return;
             }
+        }
+
+        if ($allowedMethods !== []) {
+            $allowedMethods = array_values(
+                array_unique($allowedMethods)
+            );
+
+            sort($allowedMethods);
+
+            header('Allow: ' . implode(', ', $allowedMethods));
+
+            Response::json([
+                'success' => false,
+                'message' => 'Method not allowed'
+            ], 405);
+
+            return;
         }
 
         Response::json([
@@ -76,18 +124,45 @@ final class Router
         ], 404);
     }
 
-    private function allowedMethods(string $path): string
-    {
-        $methods = [];
+    private function matchPath(
+        string $routePath,
+        string $requestPath
+    ): ?array {
+        $routeSegments = $routePath === '/'
+            ? []
+            : explode('/', trim($routePath, '/'));
 
-        foreach (array_keys($this->routes) as $routeKey) {
-            [$method, $routePath] = explode(' ', $routeKey, 2);
+        $requestSegments = $requestPath === '/'
+            ? []
+            : explode('/', trim($requestPath, '/'));
 
-            if ($routePath === $path) {
-                $methods[] = $method;
+        if (count($routeSegments) !== count($requestSegments)) {
+            return null;
+        }
+
+        $params = [];
+
+        foreach ($routeSegments as $index => $routeSegment) {
+            $requestSegment = $requestSegments[$index];
+
+            if (preg_match(
+                '/^\{([A-Za-z_][A-Za-z0-9_]*)\}$/D',
+                $routeSegment,
+                $matches
+            )) {
+                if ($requestSegment === '') {
+                    return null;
+                }
+
+                $params[$matches[1]] = rawurldecode($requestSegment);
+                continue;
+            }
+
+            if ($routeSegment !== $requestSegment) {
+                return null;
             }
         }
 
-        return implode(', ', $methods);
+        return $params;
     }
 }
